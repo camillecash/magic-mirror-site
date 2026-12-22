@@ -894,7 +894,7 @@ Summary: How Magic Mirror Rental Services collects, uses and protects the inform
 
 ## Privacy policy
 
-Last updated November 23, 2026.
+Last updated December 21, 2026.
 
 Magic Mirror Rental Services provides photo booth rentals in the Greater Boston Area, Massachusetts. This page explains what information we collect through this website and our events, how we use it, and the choices you have. Questions go to inquiries@magicmirrorrentalservices.com.
 
@@ -906,7 +906,7 @@ Magic Mirror Rental Services provides photo booth rentals in the Greater Boston 
 - Contract signatures: when you sign your contract online, we record your typed or drawn signature, your name and title, the date and time, your IP address and your browser type. These are kept with the signed PDF as proof of signature.
 - Emails: anything you send us by email.
 - Event photos: photos and videos guests take with the Magic Mirror, plus any phone number or email a guest enters to have photos sent to them.
-- Site visits: we use Cloudflare Web Analytics, which counts page views without cookies and without tracking you across other sites.
+- Site visits: we use Cloudflare Web Analytics, which counts page views without cookies and without tracking you across other sites. We also use GoatCounter to count two actions: clicks on a link to our booking page (with the page you clicked from) and contact forms sent. GoatCounter also works without cookies and without tracking you across other sites.
 
 ### How we use it
 
@@ -926,6 +926,7 @@ Only the services that help us run the business:
 - Google Workspace: our booking records (Google Sheets), our email (Gmail) and signed contracts (Google Drive).
 - Stripe: card payments.
 - Resend: delivering contact form messages to our inbox.
+- GoatCounter: counting booking link clicks and contact forms sent.
 - BoothGallery: online photo galleries.
 
 We may also share information if the law requires it.
