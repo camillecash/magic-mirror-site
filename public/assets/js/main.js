@@ -68,6 +68,31 @@ if (links.length) {
   });
 }
 
+// GoatCounter: counts two actions only, booking link clicks (with the page they
+// came from) and contact forms sent. No cookies. Page views stay with Cloudflare
+// Web Analytics. Not loaded on the booking page, app or team portal.
+const countEvent = (path, title) => window.goatcounter?.count?.({ path, title, event: true });
+if (!/^\/(booking|app|team)\//.test(location.pathname)) {
+  const gc = document.createElement('script');
+  gc.src = 'https://gc.zgo.at/count.v4.js';
+  gc.integrity = 'sha384-nRw6qfbWyJha9LhsOtSb2YJDyZdKvvCFh0fJYlkquSFjUxp9FVNugbfy8q1jdxI+';
+  gc.crossOrigin = 'anonymous';
+  gc.async = true;
+  gc.dataset.goatcounter = 'https://magicmirrorrentalservices.goatcounter.com/count';
+  gc.dataset.goatcounterSettings = '{"no_onload": true}';
+  document.head.append(gc);
+
+  // Booking started: a click on any link to /booking/ (not "Manage my booking")
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest?.('a[href]');
+    if (!a) return;
+    const url = new URL(a.href, location.href);
+    const ours = url.origin === location.origin || /(^|\.)magicmirrorrentalservices\.com$/.test(url.hostname);
+    if (!ours || url.pathname !== '/booking/' || url.hash === '#manage') return;
+    countEvent(`booking-started:${location.pathname}`, `Booking started from ${location.pathname}`);
+  });
+}
+
 // Contact form: submit to the Pages Function, fall back to email on failure
 const form = document.querySelector('.contact-form');
 form?.addEventListener('submit', async (e) => {
@@ -79,6 +104,7 @@ form?.addEventListener('submit', async (e) => {
   try {
     const res = await fetch(form.action, { method: 'POST', body: new FormData(form) });
     if (!res.ok) throw new Error();
+    countEvent('contact-form-sent', 'Contact form sent');
     form.reset();
     window.mmTS?.reset(form.querySelector('.ts-box'));
     status.textContent = 'Thank you! We will be in touch soon.';
