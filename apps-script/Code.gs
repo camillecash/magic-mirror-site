@@ -1809,7 +1809,7 @@ function messageTick() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return;
   try {
-    [sendDueScheduled_, flushClientAlerts_, syncEmailReplies_, sendSheetRows_].forEach(fn => {
+    [sendDueScheduled_, sendTimedOutreach_, flushClientAlerts_, syncEmailReplies_, sendSheetRows_].forEach(fn => {
       try { fn(); } catch (e) { Logger.log(fn.name + ': ' + e); }
     });
   } finally { lock.releaseLock(); }
@@ -2380,6 +2380,7 @@ const AUTOMATIONS = {
   ownerHeadsUp: true,       // you: event reminders 8 and 2 days before
   reviewRequest: true,      // client: thank-you + 15% code for next time + review request, 2 days after a Completed event
   reviewFollowUp: true,     // client: one gentle reminder 7 business days after the review request
+  reviewOutreach: true,     // past clients: one-time Google review request, from the "Review Outreach" tab
   unansweredNudge: true,    // you: one reminder for a client message still unanswered after 24 hours
   teamReminder: true        // team: the night before, arrival time, address, contact and packing list for each worker on the event
 };
@@ -2664,7 +2665,97 @@ function runAutomations() {
         isOwner ? {} : { replyTo: CONFIG.REPLY_TO }));
       log.appendRow([m.id, m.kind, new Date(), m.to]);
     });
+    try { sendReviewOutreach_(); } catch (e) { Logger.log('Review outreach: ' + e); }
   } finally { lock.releaseLock(); }
+}
+
+/* ---------------- One-time review request to past clients ----------------
+   The "Review Outreach" tab has one row per past client. Each weekday morning, rows whose Send on date
+   (MM/dd/yyyy) has arrived get one email, up to OUTREACH_PER_DAY, and the Sent column is filled in.
+   A Send on with a time (MM/dd/yyyy h:mm AM/PM) goes out at that time instead, within about 5 minutes (messageTick).
+   Photos come from the private Drive folder "MMRS Review Photos", named <Booking ID>-print.jpg and
+   <Booking ID>-photo.jpg (or <Booking ID>-print2.jpg for a second printout). They are shown in the email and attached; with no files, that section is left out.
+   A row with no Send on date is on hold. Clear a row's Send on date to stop that email.
+   Everyone is asked the same way and nothing is offered in return: Google doesn't allow rewards for reviews. */
+const OUTREACH_PER_DAY = 15;
+const OUTREACH_HEAD = ['Send on', 'Greeting', 'Name', 'Email', 'Event', 'Event month', 'Booking ID', 'Sent', 'Notes'];
+const OR = { ON: 0, HI: 1, NAME: 2, EMAIL: 3, EVENT: 4, MONTH: 5, ID: 6, SENT: 7 };
+
+// The pictures for a booking, as { print, print2, photo } blobs. Any of them may be missing.
+const OUTREACH_PICS = { print: 'printout', print2: 'second printout', photo: 'photo' };
+function outreachPhotos_(id) {
+  const out = {}, dirs = DriveApp.getFoldersByName('MMRS Review Photos'); if (!dirs.hasNext()) return out;
+  const dir = dirs.next();
+  Object.keys(OUTREACH_PICS).forEach(k => { const it = dir.getFilesByName(`${String(id).trim()}-${k}.jpg`); if (it.hasNext()) out[k] = it.next().getBlob(); });
+  return out;
+}
+
+function outreachPhotoHtml_(pics) {
+  const cells = Object.keys(OUTREACH_PICS).filter(k => pics[k]).map(k => [k, 'Your ' + OUTREACH_PICS[k]]); if (!cells.length) return '';
+  const many = cells.length > 1, what = pics.print && pics.print2 && !pics.photo ? 'two printouts' : cells.length === 2 ? 'a printout and a photo' : many ? 'some pictures' : 'a picture';
+  return eSub_('Your Magic Mirror photos') +
+    eP_(`We attached ${what} for you to keep. Save ${many ? 'them' : 'it'} to your phone or computer, and add ${many ? 'them' : 'it'} to your review if you like.`) +
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:4px 0 24px"><tr>` + cells.map(([k, label]) =>
+      `<td width="50%" valign="top" style="padding-right:8px"><img src="cid:${k}" alt="${label}" width="100%" style="display:block;width:100%;height:auto"><p style="margin:8px 0 0;font-size:13px;color:#5c5262">${label}</p></td>`).join('') +
+    '</tr></table>';
+}
+
+function outreachEmail_(r, pics) {
+  return eHead_('A quick favor', `Hi ${esc_(r[OR.HI])},`, `Thank you for having the Magic Mirror at ${esc_(r[OR.EVENT])} in ${esc_(r[OR.MONTH])}.`) +
+    eP_('Our Google page is new, and reviews from people who have booked us help other hosts decide. If you have a minute, would you share what your experience was like? Honest feedback helps the most.') +
+    outreachPhotoHtml_(pics || {}) +
+    emailButton_(esc_(reviewUrl_()), 'Leave a Google review') +
+    eSmall_('Google will ask you to sign in to a Google account first.') +
+    eSmall_("If there is anything you'd rather tell us directly, just reply to this email. If you'd prefer not to get emails like this, reply and let us know.") +
+    `<p style="margin:28px 0 0">Thank you,<br><b>The Magic Mirror team</b></p>`;
+}
+
+const outreachTimed_ = v => v instanceof Date && Utilities.formatDate(v, CONFIG.TZ, 'HH:mm') !== '00:00';
+
+// The rows to email now, as [{ row, r }], never more than the daily limit. timed: only the rows with a time
+// that has passed. Otherwise only the rows with just a date, and nothing on weekends.
+function dueOutreach_(rows, timed) {
+  const now = new Date(), today = dayNum_(now), wd = (today + 4) % 7;   // day 0 (1 Jan 1970) was a Thursday
+  if (!timed && (wd === 0 || wd === 6)) return [];
+  const sentToday = rows.filter(r => r[OR.SENT] && dayNum_(r[OR.SENT]) === today).length;
+  return rows.map((r, i) => ({ row: i + 2, r }))
+    .filter(x => {
+      const v = x.r[OR.ON], on = dayNum_(v);
+      return on !== null && outreachTimed_(v) === !!timed && (timed ? v.getTime() <= now.getTime() : on <= today) &&
+        !x.r[OR.SENT] && /^\S+@\S+\.\S+$/.test(String(x.r[OR.EMAIL]).trim());
+    })
+    .slice(0, Math.max(0, OUTREACH_PER_DAY - sentToday));
+}
+
+function outreachRows_() {
+  const sh = sheet_('Review Outreach');
+  return sh && sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, OUTREACH_HEAD.length).getValues() : [];
+}
+
+// Runs inside runAutomations (dates) and messageTick (times), which already hold the script lock.
+function sendTimedOutreach_() { sendReviewOutreach_(true); }
+function sendReviewOutreach_(timed) {
+  if (!AUTOMATIONS.reviewOutreach) return;
+  const sh = sheet_('Review Outreach');
+  dueOutreach_(outreachRows_(), timed).forEach(({ row, r }) => {
+    const cell = sh.getRange(row, OR.SENT + 1);
+    cell.setValue(new Date()); SpreadsheetApp.flush();   // marked first, so nobody can be emailed twice
+    try {
+      const pics = outreachPhotos_(r[OR.ID]);
+      sendMail_({ to: String(r[OR.EMAIL]).trim(), subject: 'How was the Magic Mirror at your event?', htmlBody: outreachEmail_(r, pics),
+        inlineImages: pics, attachments: Object.keys(pics).map(k => pics[k].copyBlob().setName(`Magic Mirror ${OUTREACH_PICS[k]}.jpg`)),
+        preheader: 'Could you share a few words about your event? It takes about a minute.', name: CONFIG.BUSINESS, replyTo: CONFIG.REPLY_TO });
+    } catch (e) { cell.setValue('Failed: ' + e); }
+  });
+}
+
+// Run from the editor to see who is waiting, when, and with which pictures. Sends nothing.
+function previewReviewOutreach() {
+  const rows = outreachRows_(), wait = rows.filter(r => !r[OR.SENT] && dayNum_(r[OR.ON]) !== null);
+  Logger.log(`${wait.length} waiting, ${rows.filter(r => r[OR.SENT]).length} sent` + wait.slice(0, 20).map(r => {
+    const v = r[OR.ON], when = v instanceof Date ? Utilities.formatDate(v, CONFIG.TZ, outreachTimed_(v) ? 'EEE MMM d, h:mm a' : 'EEE MMM d') : v;
+    return `\n${when} | ${r[OR.EMAIL]} | ${r[OR.EVENT]} | ${Object.keys(outreachPhotos_(r[OR.ID])).join(' + ') || 'no pictures'}`;
+  }).join(''));
 }
 
 function previewAutomations() {
